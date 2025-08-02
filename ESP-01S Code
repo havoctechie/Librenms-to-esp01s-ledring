@@ -1,0 +1,144 @@
+#include <ESP8266WiFi.h>
+#include <Adafruit_NeoPixel.h>
+#include <WiFiClientSecure.h>
+#include <ESP8266HTTPClient.h>
+#include <ArduinoOTA.h>
+
+// NeoPixel Config
+#define LED_PIN 2
+#define NUMPIXELS 18
+#define API_CHECK_INTERVAL 10000  // 10 seconds
+#define HEARTBEAT_INTERVAL 1000
+
+// Unit Configuration (1 = Green, 2 = Yellow/Orange, 3 = Red)
+const int unitMode = 1;  // <--- Change this for each unit
+
+// WiFi + API
+const char* ssid = "" // <--- Wifi name
+const char* password = ""; // <--- Password
+const char* hostname = "Librenmsmonitor1";  // <--- Change hostname per device
+const char* apiURL = ""; // <--- API PHP URL
+
+// Globals
+Adafruit_NeoPixel pixels(NUMPIXELS, LED_PIN, NEO_GRB + NEO_KHZ800);
+WiFiClientSecure client;
+unsigned long lastAPICheck = 0;
+unsigned long lastHeartbeat = 0;
+bool heartbeatOn = false;
+int downCount = -1;
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.hostname(hostname);
+  WiFi.begin(ssid, password);
+  client.setInsecure();
+  pixels.begin();
+  pixels.clear();
+  pixels.show();
+
+  int retries = 0;
+  while (WiFi.status() != WL_CONNECTED && retries < 20) {
+    delay(500);
+    retries++;
+  }
+
+  // OTA Setup
+  ArduinoOTA.setHostname(hostname);
+  ArduinoOTA.begin();
+}
+
+void loop() {
+  ArduinoOTA.handle();
+
+  unsigned long now = millis();
+
+  // Heartbeat every second
+  if (now - lastHeartbeat >= HEARTBEAT_INTERVAL) {
+    heartbeatOn = !heartbeatOn;
+    if (!shouldShowAlertColor()) {
+      pixels.clear();
+      if (heartbeatOn) {
+        pixels.setPixelColor(0, pixels.Color(8, 8, 8));  // Dull white
+      }
+      pixels.show();
+    }
+    lastHeartbeat = now;
+  }
+
+  // API Check
+  if (now - lastAPICheck >= API_CHECK_INTERVAL) {
+    lastAPICheck = now;
+
+    if (WiFi.status() != WL_CONNECTED) {
+      showSolidColor(128, 0, 128);  // Purple = no WiFi
+      reconnectWiFi();
+      return;
+    }
+
+    HTTPClient http;
+    WiFiClientSecure secureClient;
+    secureClient.setInsecure();
+
+    if (!http.begin(secureClient, apiURL)) {
+      showSolidColor(0, 0, 255);  // Blue = API error
+      return;
+    }
+
+    int httpCode = http.GET();
+    if (httpCode != 200) {
+      showSolidColor(0, 0, 255);
+      http.end();
+      return;
+    }
+
+    String payload = http.getString();
+    http.end();
+
+    downCount = payload.toInt();
+    Serial.printf("Down count: %d\n", downCount);
+    showStatusColor();
+  }
+}
+
+bool shouldShowAlertColor() {
+  if (unitMode == 1 && downCount == 0) return true;
+  if (unitMode == 2 && downCount >= 1 && downCount <= 8) return true;
+  if (unitMode == 3 && downCount >= 9) return true;
+  return false;
+}
+
+void showStatusColor() {
+  if (unitMode == 1) {
+    if (downCount == 0) showSolidColor(0, 255, 0);  // Green
+    else clearRing();
+  } else if (unitMode == 2) {
+    if (downCount >= 1 && downCount <= 5) showSolidColor(255, 255, 0);      // Yellow
+    else if (downCount >= 6 && downCount <= 8) showSolidColor(255, 140, 0); // Orange
+    else clearRing();
+  } else if (unitMode == 3) {
+    if (downCount >= 9) showSolidColor(255, 0, 0);  // Red
+    else clearRing();
+  }
+}
+
+void showSolidColor(uint8_t r, uint8_t g, uint8_t b) {
+  for (int i = 0; i < NUMPIXELS; i++) {
+    pixels.setPixelColor(i, pixels.Color(r, g, b));
+  }
+  pixels.show();
+}
+
+void clearRing() {
+  pixels.clear();
+  pixels.show();
+}
+
+void reconnectWiFi() {
+  WiFi.disconnect();
+  WiFi.begin(ssid, password);
+  int retries = 0;
+  while (WiFi.status() != WL_CONNECTED && retries < 10) {
+    delay(1000);
+    retries++;
+  }
+}
